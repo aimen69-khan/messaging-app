@@ -28,12 +28,27 @@ export function SocketProvider({ children }) {
       return undefined;
     }
 
+    const isVercelBackend = SOCKET_URL.includes('vercel.app');
+    if (isVercelBackend) {
+      // Vercel serverless functions cannot hold long-lived WebSocket connections.
+      // This config only reduces the visible thrashing; the real fix is moving
+      // the Socket.IO server to a persistent host (Render, Railway, Fly.io, VPS).
+      // eslint-disable-next-line no-console
+      console.warn(
+        '[PulseChat] Socket.IO is pointing to a Vercel backend. WebSockets will not work reliably here. See FIXES.md.'
+      );
+    }
+
     const s = io(SOCKET_URL, {
       auth: { token },
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionDelay: 800,
-      reconnectionDelayMax: 5000,
+      // On Vercel the connection is dropped by the platform, so reconnecting
+      // every 2-10 s with a cap limits noise without hiding the real problem.
+      reconnectionAttempts: isVercelBackend ? 10 : Infinity,
+      reconnectionDelay: isVercelBackend ? 2000 : 800,
+      reconnectionDelayMax: isVercelBackend ? 10000 : 5000,
+      randomizationFactor: 0.5,
     });
     setSocket(s);
 
