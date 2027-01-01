@@ -555,6 +555,21 @@ p {
   animation: pulse 1.2s infinite;
 }
 
+/* slow-sync mode: calm informational variant — the realtime server is
+   unavailable but the app keeps syncing via periodic refresh */
+.connection-banner--info {
+  background: #334155;
+  font-weight: 500;
+  cursor: default;
+}
+.connection-banner--info .connection-pulse {
+  background: #93c5fd;
+}
+.connection-banner--info .connection-spin {
+  animation: spin 1.6s linear infinite;
+  flex-shrink: 0;
+}
+
 /* splash */
 .logo-splash {
   height: 100%;

@@ -21,6 +21,18 @@ const previewFor = (message) => {
   }
 };
 
+/**
+ * Slow-sync poll interval — how often conversations and the active chat are
+ * re-fetched while the realtime server is unreachable (e.g. the API is
+ * deployed on a serverless host that cannot hold WebSockets). Default 7 s;
+ * override with VITE_POLL_MS (clamped to 3–60 s). Set to 0 to keep the default.
+ */
+const POLL_MS = (() => {
+  const n = Number(import.meta.env.VITE_POLL_MS);
+  if (!Number.isFinite(n) || n <= 0) return 7000;
+  return Math.min(Math.max(Math.round(n), 3000), 60000);
+})();
+
 export function ChatProvider({ children }) {
   const { user } = useAuth();
   const { socket, connected } = useSocket();
@@ -51,6 +63,9 @@ export function ChatProvider({ children }) {
   const pageRef = useRef(1);
   const typingTimersRef = useRef({});
   const prevConnectedRef = useRef(false);
+  // Message ids already shown/toasted — shared by the socket handler and the
+  // slow-sync poller so the same message never notifies twice.
+  const seenIncomingIdsRef = useRef(new Set());
 
   useEffect(() => {
     myIdRef.current = myId;
@@ -101,13 +116,19 @@ export function ChatProvider({ children }) {
 
   const markRead = useCallback(
     (conversationId) => {
-      if (!socket || activeIdRef.current !== conversationId) return;
-      socket.emit('conversation:read', { conversationId });
+      if (activeIdRef.current !== conversationId) return;
+      if (socket && connected) {
+        socket.emit('conversation:read', { conversationId });
+      } else {
+        // No realtime connection (slow-sync mode): fall back to the REST
+        // endpoint so unread badges and read receipts still stay correct.
+        api.post(`/conversations/${conversationId}/read`).catch(() => {});
+      }
       setConversations((prev) =>
         prev.map((c) => (c._id === conversationId ? { ...c, myUnread: 0 } : c))
       );
     },
-    [socket]
+    [socket, connected]
   );
 
   const fetchConversations = useCallback(async () => {
@@ -200,6 +221,7 @@ export function ChatProvider({ children }) {
     const onNewMessage = ({ conversationId, message }) => {
       if (!message || !conversationId) return;
       const isMine = message.sender && String(message.sender._id) === String(myIdRef.current);
+      if (message._id) seenIncomingIdsRef.current.add(message._id); // slow-sync dedupe
 
       setConversations((prev) => {
         const existing = prev.find((c) => c._id === conversationId);
@@ -435,6 +457,67 @@ export function ChatProvider({ children }) {
     document.title = total > 0 ? `(${total}) PulseChat` : 'PulseChat — Real-time Messaging';
   }, [conversations]);
 
+  /* --------------------------- slow-sync polling fallback --------------------------- */
+  // When the Socket.IO server is unreachable — the API is deployed on a
+  // host that cannot hold WebSockets (Vercel serverless) or the realtime
+  // connection dropped — the app degrades gracefully instead of stalling:
+  // conversations and the open chat are re-fetched on a timer, so incoming
+  // messages still appear within a few seconds and unread badges stay
+  // fresh. The moment the socket connects again, polling stops by itself.
+  useEffect(() => {
+    if (!user || connected) return undefined;
+
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        await fetchConversations();
+
+        const id = activeIdRef.current;
+        if (!id) return;
+        const { data } = await api.get(`/messages/${id}?page=1&limit=25`);
+        if (cancelled || activeIdRef.current !== id) return;
+
+        // Toast / sound / browser notification for messages that arrived
+        // between polls (from others, once). History is pre-seeded by
+        // openConversation, so it never re-notifies for old messages.
+        let hasNewIncoming = false;
+        data.messages.forEach((m) => {
+          if (!m._id || seenIncomingIdsRef.current.has(m._id)) return;
+          seenIncomingIdsRef.current.add(m._id);
+          const senderId = m.sender && String(m.sender._id);
+          if (senderId && senderId !== String(myIdRef.current)) {
+            hasNewIncoming = true;
+            notifyIncoming(m, id);
+          }
+        });
+
+        // Merge the fresh page into the open chat (same strategy as the
+        // reconnect catch-up: keep local pending/failed messages, dedupe by _id).
+        setMessages((prev) => {
+          const byId = new Map(prev.map((m) => [m._id || m.localId, m]));
+          data.messages.forEach((m) => byId.set(m._id, m));
+          const merged = [...byId.values()].filter((m) => m._id || !m.failed);
+          return merged.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+        });
+
+        const conv = conversationsRef.current.find((c) => c._id === id);
+        if (document.visibilityState === 'visible' && (hasNewIncoming || (conv?.myUnread || 0) > 0)) {
+          markRead(id);
+        }
+      } catch (_err) {
+        /* transient — the next tick retries */
+      }
+    };
+
+    const interval = setInterval(tick, POLL_MS);
+    const first = setTimeout(tick, 1500); // quick catch-up right after the socket fails
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      clearTimeout(first);
+    };
+  }, [user, connected, fetchConversations, markRead, notifyIncoming]);
+
   /* ---------------------------------------------- actions ---------------------------------------------- */
 
   const openConversation = useCallback(
@@ -456,6 +539,11 @@ export function ChatProvider({ children }) {
         if (activeIdRef.current !== id) return;
         setMessages(data.messages);
         setHasMore(data.hasMore);
+        // Slow-sync bookkeeping: history loaded on open must never trigger
+        // "new message" notifications when the polling fallback re-reads it.
+        data.messages.forEach((m) => {
+          if (m._id) seenIncomingIdsRef.current.add(m._id);
+        });
       } catch (err) {
         toast.error(err?.response?.data?.message || 'Could not load messages.');
       } finally {
