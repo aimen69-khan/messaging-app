@@ -1,8 +1,15 @@
-import { useEffect } from 'react';
-import { X, Download } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { X, Download, ImageOff } from 'lucide-react';
 
 /** Fullscreen image lightbox with download. */
 export default function ImageViewer({ src, onClose }) {
+  const [broken, setBroken] = useState(false);
+
+  // A different image means a fresh error state — retry loading it
+  useEffect(() => {
+    setBroken(false);
+  }, [src]);
+
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose?.();
     document.addEventListener('keydown', onKey);
@@ -27,7 +34,19 @@ export default function ImageViewer({ src, onClose }) {
           <X size={20} />
         </button>
       </div>
-      <img src={src} alt={fileName} onClick={onClose} />
+      <img
+        src={src}
+        alt={fileName}
+        onClick={onClose}
+        onError={() => setBroken(true)}
+        style={broken ? { display: 'none' } : undefined}
+      />
+      {broken && (
+        <div className="image-viewer-broken" onClick={onClose}>
+          <ImageOff size={28} />
+          <span>This image is no longer available</span>
+        </div>
+      )}
     </div>
   );
 }

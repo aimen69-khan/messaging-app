@@ -7,6 +7,18 @@ import { useAuth } from './AuthContext';
 // another domain (e.g. Vercel frontend + Render backend), set VITE_SOCKET_URL.
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || '/';
 
+// Transport selection:
+//  - default "websocket,polling": WebSocket is instant on a long-running host
+//    (Render / Railway / Fly.io / VPS); polling stays as the fallback.
+//  - If the backend is stuck on Vercel serverless (which CANNOT hold a
+//    WebSocket), set VITE_SOCKET_TRANSPORTS=polling in the frontend env —
+//    this stops the failed-upgrade net::ERR noise and keeps the client on
+//    long-polling until you migrate the backend.
+const TRANSPORTS = String(import.meta.env.VITE_SOCKET_TRANSPORTS || 'websocket,polling')
+  .split(',')
+  .map((t) => t.trim())
+  .filter(Boolean);
+
 const SocketContext = createContext(null);
 
 /**
@@ -28,27 +40,14 @@ export function SocketProvider({ children }) {
       return undefined;
     }
 
-    const isVercelBackend = SOCKET_URL.includes('vercel.app');
-    if (isVercelBackend) {
-      // Vercel serverless functions cannot hold long-lived WebSocket connections.
-      // This config only reduces the visible thrashing; the real fix is moving
-      // the Socket.IO server to a persistent host (Render, Railway, Fly.io, VPS).
-      // eslint-disable-next-line no-console
-      console.warn(
-        '[PulseChat] Socket.IO is pointing to a Vercel backend. WebSockets will not work reliably here. See FIXES.md.'
-      );
-    }
-
     const s = io(SOCKET_URL, {
       auth: { token },
-      transports: ['websocket', 'polling'],
+      transports: TRANSPORTS,
       reconnection: true,
-      // On Vercel the connection is dropped by the platform, so reconnecting
-      // every 2-10 s with a cap limits noise without hiding the real problem.
-      reconnectionAttempts: isVercelBackend ? 10 : Infinity,
-      reconnectionDelay: isVercelBackend ? 2000 : 800,
-      reconnectionDelayMax: isVercelBackend ? 10000 : 5000,
-      randomizationFactor: 0.5,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000, // gentle ramp-up — no hammering the server
+      reconnectionDelayMax: 10000, // at most one attempt every ~10 s
+      randomizationFactor: 0.5, // jitter avoids synchronized reconnect storms
     });
     setSocket(s);
 

@@ -72,6 +72,10 @@ export default function MessageBubble({
   const { user } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [viewerSrc, setViewerSrc] = useState(null);
+  // Set when the image fails to load (e.g. legacy files lost on the old
+  // ephemeral Vercel filesystem) — shows a graceful pill instead of a
+  // broken-image icon and endless net::ERR console spam.
+  const [imgBroken, setImgBroken] = useState(false);
   // Floating UI flips below the bubble when there is no room above it
   const rowRef = useRef(null);
   const [barBelow, setBarBelow] = useState(false);
@@ -176,9 +180,20 @@ export default function MessageBubble({
         )}
 
         {message.type === 'image' && message.attachment?.url ? (
-          <button type="button" className="bubble-image" onClick={() => setViewerSrc(message.attachment.url)}>
-            <img src={fileUrl(message.attachment.url)} alt={message.attachment.name || 'image'} loading="lazy" />
-          </button>
+          imgBroken ? (
+            <span className="image-unavailable">
+              <AlertCircle size={15} /> Photo no longer available
+            </span>
+          ) : (
+            <button type="button" className="bubble-image" onClick={() => setViewerSrc(message.attachment.url)}>
+              <img
+                src={fileUrl(message.attachment.url)}
+                alt={message.attachment.name || 'image'}
+                loading="lazy"
+                onError={() => setImgBroken(true)}
+              />
+            </button>
+          )
         ) : null}
 
         {message.type === 'file' && message.attachment?.url ? (
